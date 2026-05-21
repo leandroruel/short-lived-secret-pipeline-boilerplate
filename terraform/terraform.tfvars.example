@@ -1,0 +1,19 @@
+vault_addr            = "http://vault:8200"
+skip_tls_verify       = true
+
+aws_account_id        = "123456789012"
+github_org            = "your-org"
+github_repo           = "your-repo"
+
+# AWS credentials for Vault to generate dynamic credentials
+aws_access_key        = "AKIAIOSFODNN7EXAMPLE"
+aws_secret_key        = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+# PostgreSQL connection
+postgres_connection_url = "postgresql://admin:password@localhost:5432/postgres"
+postgres_admin_user     = "admin"
+postgres_admin_password = "password"
+
+# API Tokens
+docker_hub_token      = "dckr_pat_example"
+github_pat            = "ghp_example"

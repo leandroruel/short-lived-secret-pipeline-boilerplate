@@ -1,0 +1,274 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: production
+  labels:
+    name: production
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: vault-auth
+  namespace: production
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: vault-auth
+rules:
+- apiGroups: [""]
+  resources: ["serviceaccounts"]
+  verbs: ["get", "list"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: vault-auth
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: vault-auth
+subjects:
+- kind: ServiceAccount
+  name: vault-auth
+  namespace: production
+
+---
+# External Secrets Operator setup
+apiVersion: external-secrets.io/v1beta1
+kind: SecretStore
+metadata:
+  name: vault-backend
+  namespace: production
+spec:
+  provider:
+    vault:
+      server: "http://vault:8200"
+      path: "secret"
+      version: "v2"
+      auth:
+        # Using Kubernetes auth for pod-to-Vault communication
+        kubernetes:
+          mountPath: "kubernetes"
+          role: "vault-k8s-role"
+          serviceAccountRef:
+            name: "vault-auth"
+
+---
+# External Secret for database credentials
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: db-credentials
+  namespace: production
+spec:
+  refreshInterval: 15m  # Refresh every 15 minutes for rotation
+  secretStoreRef:
+    name: vault-backend
+    kind: SecretStore
+  target:
+    name: db-secret
+    creationPolicy: Owner
+    template:
+      metadata:
+        labels:
+          app: database
+      type: Opaque
+      data:
+        DB_USER: "{{ .username }}"
+        DB_PASSWORD: "{{ .password }}"
+        DB_HOST: "{{ .host }}"
+        DB_PORT: "{{ .port }}"
+  data:
+  - secretKey: username
+    remoteRef:
+      key: database/creds/ci-cd-role
+  - secretKey: password
+    remoteRef:
+      key: database/creds/ci-cd-role
+  - secretKey: host
+    remoteRef:
+      key: ci-cd/db-config
+  - secretKey: port
+    remoteRef:
+      key: ci-cd/db-config
+
+---
+# External Secret for AWS credentials
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: aws-credentials
+  namespace: production
+spec:
+  refreshInterval: 30m  # Refresh every 30 minutes
+  secretStoreRef:
+    name: vault-backend
+    kind: SecretStore
+  target:
+    name: aws-secret
+    creationPolicy: Owner
+    template:
+      metadata:
+        labels:
+          app: aws
+      type: Opaque
+      data:
+        AWS_ACCESS_KEY_ID: "{{ .access_key }}"
+        AWS_SECRET_ACCESS_KEY: "{{ .secret_key }}"
+        AWS_SESSION_TOKEN: "{{ .session_token | default \"\" }}"
+  data:
+  - secretKey: access_key
+    remoteRef:
+      key: aws/creds/ci-cd-role
+  - secretKey: secret_key
+    remoteRef:
+      key: aws/creds/ci-cd-role
+  - secretKey: session_token
+    remoteRef:
+      key: aws/creds/ci-cd-role
+
+---
+# Deployment example using rotated secrets
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: production
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: app
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: app
+      annotations:
+        # Restart pod when secrets are rotated
+        vault.hashicorp.com/agent-inject: "true"
+    spec:
+      serviceAccountName: vault-auth
+      containers:
+      - name: app
+        image: "your-ecr-repo/your-app:latest"
+        imagePullPolicy: Always
+        
+        # Environment variables from rotated secrets
+        envFrom:
+        - secretRef:
+            name: db-secret
+        - secretRef:
+            name: aws-secret
+        
+        ports:
+        - name: http
+          containerPort: 8080
+        
+        # Liveness probe
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        # Readiness probe
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+      
+      # Pod disruption budget for high availability
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app
+                  operator: In
+                  values:
+                  - app
+              topologyKey: kubernetes.io/hostname
+
+---
+# Service for the deployment
+apiVersion: v1
+kind: Service
+metadata:
+  name: app-service
+  namespace: production
+spec:
+  type: ClusterIP
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8080
+    protocol: TCP
+  selector:
+    app: app
+
+---
+# HorizontalPodAutoscaler for auto-scaling based on metrics
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: app-hpa
+  namespace: production
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: app
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+
+---
+# PodDisruptionBudget to maintain availability during updates
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: app-pdb
+  namespace: production
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: app

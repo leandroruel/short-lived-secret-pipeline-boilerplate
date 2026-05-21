@@ -1,0 +1,78 @@
+# Helm values for External Secrets Operator deployment
+
+externalsecrets:
+  # External Secrets Operator version
+  version: 0.9.0
+  
+  # Helm repository
+  repository: https://external-secrets.github.io/external-secrets
+  
+  values:
+    replicaCount: 2
+    
+    image:
+      repository: external-secrets/external-secrets
+      tag: v0.9.0
+    
+    serviceAccount:
+      create: true
+      name: external-secrets
+    
+    rbac:
+      create: true
+    
+    # Resource requests and limits
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    
+    # Pod security policy
+    podSecurityPolicy:
+      enabled: true
+    
+    # Enable webhook
+    webhook:
+      enabled: true
+      port: 8443
+
+---
+# Vault configuration for Kubernetes auth
+vault:
+  # Enable Kubernetes auth method
+  auth_method: "kubernetes"
+  
+  # Kubernetes auth role configuration
+  k8s_role:
+    name: "vault-k8s-role"
+    bound_service_account_names:
+      - "vault-auth"
+      - "external-secrets"
+    bound_service_account_namespaces:
+      - "production"
+    policies:
+      - "ci-cd-policy"
+    ttl: 1800
+    max_ttl: 3600
+
+---
+# Secret rotation configuration
+rotation:
+  # Enable automatic secret rotation
+  enabled: true
+  
+  # Rotation intervals (in minutes)
+  intervals:
+    database: 15      # Rotate database credentials every 15 minutes
+    aws: 30          # Rotate AWS credentials every 30 minutes
+    api_tokens: 60   # Rotate API tokens every 60 minutes
+  
+  # Pre-rotation delay (in seconds)
+  # This ensures old credentials are still valid during pod restart
+  pre_rotation_delay: 60
+  
+  # Post-rotation cleanup
+  cleanup_old_credentials: true

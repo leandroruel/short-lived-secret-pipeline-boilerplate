@@ -1,0 +1,29 @@
+# Exemplo de arquivo Dockerfile para aplicação no boilerplate
+
+FROM node:18-alpine
+
+WORKDIR /app
+
+# Copiar package files
+COPY package*.json ./
+
+# Instalar dependências
+RUN npm ci --only=production
+
+# Copiar código
+COPY . .
+
+# Build (se necessário)
+RUN npm run build || true
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD wget --quiet --tries=1 --spider http://localhost:8080/health || exit 1
+
+# Iniciar aplicação
+CMD ["npm", "start"]
+
+# Labels para metadados
+LABEL maintainer="your-team@example.com"
+LABEL description="Application with short-lived Vault credentials"
+LABEL version="1.0.0"
